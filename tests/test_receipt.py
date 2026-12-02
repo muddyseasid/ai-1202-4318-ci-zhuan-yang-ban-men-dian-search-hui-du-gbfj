@@ -71,6 +71,73 @@ class TestReceipt(Workspace):
             data=stored(connection,':'.join((self.reader.market,self.reader.role,self.reader.name)),original['request'])
         self.assertEqual(data['question'],original['query'])
 
+    def first_receipt(self, request):
+        owner=':'.join((self.reader.market,self.reader.role,self.reader.name))
+        with self.desk.store.transaction() as connection:
+            return stored(connection,owner,request)
+
+    def test_retry_after_publish_recomputes_without_rewriting_first_receipt(self):
+        self.install_catalog()
+        self.install_observations()
+        question=self.case['normal']
+        first=self.desk.lookup(question,self.reader)
+        receipt=self.first_receipt(question['request'])
+        self.assertEqual(receipt['edition'],1)
+        self.assertEqual(receipt['result'],first)
+        follow=self.desk.stage(self.case['delta'])
+        self.desk.release({'batch':follow['batch'],'expected':1,'aliases':self.case['aliases_next']})
+        retry=self.desk.lookup(question,self.reader)
+        self.assertEqual(set(retry['versions'].values()),{2})
+        self.assertEqual([row['key'] for row in retry['rows']],['desk-b'])
+        landed=self.first_receipt(question['request'])
+        self.assertEqual(landed['edition'],1)
+        self.assertEqual(landed['result'],first)
+        self.assertNotEqual(retry,first)
+
+    def test_retry_after_rollback_recomputes_without_rewriting_first_receipt(self):
+        self.install_catalog()
+        self.install_observations()
+        question=self.case['normal']
+        first=self.desk.lookup(question,self.reader)
+        follow=self.desk.stage(self.case['delta'])
+        self.desk.release({'batch':follow['batch'],'expected':1,'aliases':self.case['aliases_next']})
+        self.desk.restore({'expected':2,'target':1,'at':self.at+220})
+        retry=self.desk.lookup(question,self.reader)
+        self.assertEqual(set(retry['versions'].values()),{3})
+        self.assertEqual([row['key'] for row in retry['rows']],['desk-a'])
+        landed=self.first_receipt(question['request'])
+        self.assertEqual(landed['edition'],1)
+        self.assertEqual(landed['result'],first)
+
+    def test_retry_after_stop_or_revoke_recomputes_without_rewriting_first_receipt(self):
+        for kind,values in (('block',{}),('access',{'roles':['reviewer']})):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.install_catalog()
+                self.install_observations()
+                question=self.case['normal']
+                first=self.desk.lookup(question,self.reader)
+                target=first['rows'][0]['key']
+                self.desk.update({'event':f'{kind}-event','kind':kind,'target':target,'revision':1,
+                                  'at':self.at,'data':values})
+                retry=self.desk.lookup(question,self.reader)
+                self.assertNotIn(target,{row['key'] for row in retry['rows']})
+                self.assertIn('desk-b',{row['key'] for row in retry['rows']})
+                landed=self.first_receipt(question['request'])
+                self.assertEqual(landed['result'],first)
+                self.assertIn(target,{row['key'] for row in landed['result']['rows']})
+
+    def test_unchanged_retry_keeps_first_ordering_and_likelihood_counts(self):
+        self.install_catalog()
+        self.install_observations()
+        question=self.case['normal']
+        first=self.desk.lookup(question,self.reader)
+        retry=self.desk.lookup(question,self.reader)
+        self.assertEqual(retry,first)
+        self.assertEqual([row['key'] for row in retry['rows']],[row['key'] for row in first['rows']])
+        self.assertEqual(retry['retrieval_paths'],first['retrieval_paths'])
+        self.assertEqual(retry['metrics']['considered'],first['metrics']['considered'])
+
     def test_end_to_end_replay_reconciles_every_stage(self):
         actual=replay(self.desk)
         self.assertEqual(actual['health']['storage'],'wal')

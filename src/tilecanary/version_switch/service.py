@@ -34,13 +34,15 @@ def guard(connection, owner, request, message):
 def issue(connection, original, owner, stamp, frame, terms, retrieval, policy):
     new_receipt = render(frame,terms,retrieval,policy)
     itemized = new_receipt.summary()
-    payload = stable(itemized)
-    if original and payload == stable(original['result']):
+    # A retried request number is answered against the active edition, but the
+    # first receipt stays immutable: publish, rollback, and live events must not
+    # rewrite the record that was issued by the original lookup.
+    if original is not None:
         return itemized
-    sql = '''INSERT OR REPLACE INTO served_requests
+    sql = '''INSERT INTO served_requests
        (owner,request_id,input_stamp,edition,signal_head,question,response) VALUES (:owner,:req,:sign,:seq,:head,:query,:json)'''
     packet = {'owner':owner,'req':new_receipt.request,'sign':stamp,'seq':new_receipt.edition,
-              'head':new_receipt.signal_head,'query':terms.original,'json':payload}
+              'head':new_receipt.signal_head,'query':terms.original,'json':stable(itemized)}
     connection.execute(sql,packet)
     return itemized
 
